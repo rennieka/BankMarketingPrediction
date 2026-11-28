@@ -1,7 +1,11 @@
 """Bank Marketing Intelligence: Streamlit frontend.
 
-Collects 19 client details, sends them to POST /predict,
-and presents the model's answer in plain language.
+Collects 19 client details, sends them to POST /predict, and shows the
+model's answer on its own results dashboard.
+
+Two views:
+  * "form"      - the three input sections and the Predict button.
+  * "dashboard" - the result, plus a summary of what was submitted.
 """
 import os
 
@@ -52,6 +56,7 @@ RESULT_STYLES = {
     "yes": {
         "css_class": "positive",
         "title": "Likely to subscribe",
+        "priority": "Higher priority",
         "meaning": (
             "The model sees this client as a good prospect for a term deposit. "
             "This is not a guarantee. In testing, about 4 in 10 clients marked "
@@ -62,6 +67,7 @@ RESULT_STYLES = {
     "no": {
         "css_class": "negative",
         "title": "Unlikely to subscribe",
+        "priority": "Lower priority",
         "meaning": (
             "The model does not see this client as a strong prospect. "
             "This is not a guarantee. Some of these clients still say yes."
@@ -91,6 +97,7 @@ def apply_styles():
 }
 .st-key-page { max-width: 1100px; margin: 0 auto; }
 
+/* ----- Header ----- */
 .hero {
     display: flex; flex-wrap: wrap; gap: 20px;
     justify-content: space-between; align-items: flex-start;
@@ -117,6 +124,7 @@ def apply_styles():
 .dot.online { background: #3EE0A1; }
 .dot.offline { background: #FF8A7A; }
 
+/* ----- Form cards ----- */
 [class*="st-key-card_"] {
     background: CARD_BACKGROUND; border-radius: 16px;
     box-shadow: 0 3px 14px rgba(14, 36, 66, 0.06);
@@ -124,18 +132,35 @@ def apply_styles():
 }
 [class*="st-key-card_"]:hover { box-shadow: 0 8px 22px rgba(14, 36, 66, 0.12); }
 
-.st-key-predict button {
+/* ----- Buttons ----- */
+.st-key-predict button, .st-key-new_prediction button {
     background: #0F7C84; border: 1px solid #0F7C84; color: #FFFFFF;
     border-radius: 12px; min-height: 3.2rem;
     box-shadow: 0 5px 14px rgba(15, 124, 132, 0.25);
     transition: background 0.2s ease, transform 0.2s ease;
 }
-.st-key-predict button p { font-weight: 700; font-size: 1.05rem; }
-.st-key-predict button:hover:enabled {
+.st-key-predict button p, .st-key-new_prediction button p {
+    font-weight: 700; font-size: 1.05rem;
+}
+.st-key-predict button:hover:enabled, .st-key-new_prediction button:hover:enabled {
     background: #0B646B; border-color: #0B646B; color: #FFFFFF;
     transform: translateY(-1px);
 }
 .st-key-predict button:disabled { opacity: 0.55; color: #FFFFFF; }
+.st-key-edit_details button {
+    border-radius: 12px; min-height: 3.2rem; border: 1px solid #0F7C84;
+}
+.st-key-edit_details button p { font-weight: 700; }
+
+/* ----- Results dashboard ----- */
+.dash-bar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline;
+    justify-content: space-between; font-family: 'DM Sans', sans-serif;
+}
+.dash-title {
+    font-family: 'Manrope', sans-serif; font-size: 1.35rem; font-weight: 800;
+}
+.dash-sub { opacity: 0.7; font-size: 0.9rem; }
 
 .result {
     display: flex; flex-wrap: wrap; gap: 28px; align-items: center;
@@ -170,6 +195,32 @@ def apply_styles():
     border-radius: 8px; padding: 12px 16px; margin-top: 14px; color: #243B57;
 }
 .score-note { color: #52667F; font-size: 0.82rem; margin-top: 12px; }
+
+.tiles {
+    display: grid; gap: 14px; margin: 16px 0;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    font-family: 'DM Sans', sans-serif;
+}
+.tile {
+    background: #FFFFFF; border: 1px solid #DCE3EC; border-radius: 14px;
+    padding: 16px 20px; box-shadow: 0 3px 14px rgba(14, 36, 66, 0.05);
+}
+.tile-label { color: #52667F; font-size: 0.8rem; }
+.tile-value {
+    color: #0E2442; font-family: 'Manrope', sans-serif;
+    font-size: 1.3rem; font-weight: 800; margin-top: 2px;
+}
+.tile-value.positive { color: #0F8B7E; }
+.tile-value.negative { color: #B7791F; }
+
+.kv { font-family: 'DM Sans', sans-serif; font-size: 0.92rem; }
+.kv-row {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 7px 0; border-bottom: 1px solid rgba(128, 144, 168, 0.25);
+}
+.kv-row:last-child { border-bottom: none; }
+.kv-key { opacity: 0.7; }
+.kv-val { font-weight: 600; text-align: right; }
 </style>
 """.replace("CARD_BACKGROUND", card_background)
     )
@@ -203,6 +254,11 @@ def show_header(online):
 def section_heading(title, description):
     st.subheader(title)
     st.caption(description)
+
+
+def saved(name, fallback):
+    """Value to show in a form field: the last submitted one, else the default."""
+    return st.session_state.form_values.get(name, fallback)
 
 
 def dropdown(label, choices, default, help=None):
@@ -263,6 +319,7 @@ def request_prediction(data):
         return {"error": "The service sent back an answer this page could not read."}
 
 
+# ---------- Results dashboard pieces ----------
 def show_result(prediction, probability):
     style = RESULT_STYLES["yes" if prediction == "yes" else "no"]
     percent = probability * 100
@@ -287,7 +344,80 @@ def show_result(prediction, probability):
 """)
 
 
-# ---------- Page ----------
+def show_tiles(prediction, probability):
+    """Three headline figures under the main result card."""
+    style = RESULT_STYLES["yes" if prediction == "yes" else "no"]
+    st.html(f"""
+<div class="tiles">
+  <div class="tile">
+    <div class="tile-label">Prediction</div>
+    <div class="tile-value {style['css_class']}">{style['title']}</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Model score</div>
+    <div class="tile-value">{probability * 100:.1f}%</div>
+  </div>
+  <div class="tile">
+    <div class="tile-label">Suggested call priority</div>
+    <div class="tile-value">{style['priority']}</div>
+  </div>
+</div>
+""")
+
+
+def key_value_rows(rows):
+    """Turn [(label, value), ...] into a tidy list."""
+    body = "".join(
+        f'<div class="kv-row"><span class="kv-key">{label}</span>'
+        f'<span class="kv-val">{value}</span></div>'
+        for label, value in rows
+    )
+    return f'<div class="kv">{body}</div>'
+
+
+def show_client_summary(d):
+    """Echo back the details that produced this result, in the same three groups."""
+    pdays_text = (
+        "Not previously contacted" if d["pdays"] == 999 else f"{d['pdays']} days"
+    )
+    groups = {
+        ":material/person: Client Profile": [
+            ("Age", d["age"]),
+            ("Job", JOBS[d["job"]]),
+            ("Marital status", MARITAL[d["marital"]]),
+            ("Education", EDUCATION[d["education"]]),
+            ("Credit default", YES_NO[d["default"]]),
+            ("Housing loan", YES_NO[d["housing"]]),
+            ("Personal loan", YES_NO[d["loan"]]),
+        ],
+        ":material/call: Contact Information": [
+            ("Contact type", CONTACT[d["contact"]]),
+            ("Month", MONTHS[d["month"]]),
+            ("Day", DAYS[d["day_of_week"]]),
+            ("Contacts this campaign", d["campaign"]),
+            ("Since previous contact", pdays_text),
+            ("Previous contacts", d["previous"]),
+            ("Previous outcome", OUTCOMES[d["poutcome"]]),
+        ],
+        ":material/trending_up: Economic Indicators": [
+            ("Employment variation rate", f"{d['emp.var.rate']:.1f}"),
+            ("Consumer price index", f"{d['cons.price.idx']:.3f}"),
+            ("Consumer confidence index", f"{d['cons.conf.idx']:.1f}"),
+            ("Euribor 3-month rate", f"{d['euribor3m']:.3f}"),
+            ("Number of employees (thousands)", f"{d['nr.employed']:.1f}"),
+        ],
+    }
+    columns = st.columns(3, gap="medium")
+    for column, (title, rows), key in zip(
+        columns, groups.items(), ("card_sum_profile", "card_sum_contact", "card_sum_economy")
+    ):
+        with column:
+            with st.container(border=True, key=key):
+                st.markdown(f"**{title}**")
+                st.html(key_value_rows(rows))
+
+
+# ---------- Page state ----------
 st.set_page_config(
     page_title="Bank Marketing Intelligence",
     page_icon=":material/account_balance:",
@@ -296,8 +426,10 @@ st.set_page_config(
 apply_styles()
 
 # Remembered between page updates.
+st.session_state.setdefault("view", "form")          # "form" or "dashboard"
 st.session_state.setdefault("submitting", False)
 st.session_state.setdefault("outcome", None)
+st.session_state.setdefault("form_values", {})       # last submitted field values
 
 
 def start_submission():
@@ -305,100 +437,125 @@ def start_submission():
     st.session_state.outcome = None
 
 
-with st.container(key="page"):
-    show_header(api_is_online(API_URL))
+def edit_details():
+    """Go back to the form with the same values still filled in."""
+    st.session_state.view = "form"
+    st.session_state.outcome = None
 
-    # ----- 1. Client profile -----
+
+def new_prediction():
+    """Go back to the form with the starting values."""
+    st.session_state.view = "form"
+    st.session_state.outcome = None
+    st.session_state.form_values = {}
+
+
+# ---------- Form view ----------
+def render_form():
+    # ----- Client profile -----
     with st.container(border=True, key="card_client"):
         section_heading(
-            ":material/person: 1. Client Profile",
+            ":material/person: Client Profile",
             "Who the client is and their current credit position.",
         )
         left, right = st.columns(2, gap="large")
         with left:
-            age = st.number_input("Age", min_value=17, max_value=120, value=56, step=1)
-            job = dropdown("Job", JOBS, "housemaid")
-            marital = dropdown("Marital status", MARITAL, "married")
-            education = dropdown("Education", EDUCATION, "basic.4y")
+            age = st.number_input(
+                "Age", min_value=17, max_value=120, value=saved("age", 56), step=1
+            )
+            job = dropdown("Job", JOBS, saved("job", "housemaid"))
+            marital = dropdown("Marital status", MARITAL, saved("marital", "married"))
+            education = dropdown("Education", EDUCATION, saved("education", "basic.4y"))
         with right:
             default = dropdown(
-                "Credit default", YES_NO, "no",
+                "Credit default", YES_NO, saved("default", "no"),
                 help="Does the client have credit in default (not repaid as agreed)?",
             )
             housing = dropdown(
-                "Housing loan", YES_NO, "no", help="Does the client have a housing loan?"
+                "Housing loan", YES_NO, saved("housing", "no"),
+                help="Does the client have a housing loan?",
             )
             loan = dropdown(
-                "Personal loan", YES_NO, "no", help="Does the client have a personal loan?"
+                "Personal loan", YES_NO, saved("loan", "no"),
+                help="Does the client have a personal loan?",
             )
 
-    # ----- 2. Contact information -----
+    # ----- Contact information -----
     with st.container(border=True, key="card_contact"):
         section_heading(
-            ":material/call: 2. Contact Information",
+            ":material/call: Contact Information",
             "The current call and any earlier campaigns.",
         )
         left, right = st.columns(2, gap="large")
         with left:
-            contact = dropdown("Contact type", CONTACT, "telephone")
-            month = dropdown("Month of contact", MONTHS, "may")
-            day_of_week = dropdown("Day of contact", DAYS, "mon")
+            contact = dropdown("Contact type", CONTACT, saved("contact", "telephone"))
+            month = dropdown("Month of contact", MONTHS, saved("month", "may"))
+            day_of_week = dropdown("Day of contact", DAYS, saved("day_of_week", "mon"))
             campaign = st.number_input(
                 "Number of contacts in current campaign",
-                min_value=1, value=1, step=1,
+                min_value=1, value=saved("campaign", 1), step=1,
                 help="Includes the current call, so the smallest value is 1.",
             )
         with right:
             contacted_before = st.radio(
                 "Previously contacted", ["No", "Yes"], horizontal=True,
+                index=["No", "Yes"].index(saved("contacted_before", "No")),
                 help="Choose Yes if the client was contacted in an earlier campaign "
                      "and the number of days since then is known.",
             )
             if contacted_before == "Yes":
                 pdays = st.number_input(
                     "Days since previous contact",
-                    min_value=0, max_value=998, value=6, step=1,
+                    min_value=0, max_value=998, value=saved("pdays_days", 6), step=1,
                 )
             else:
                 pdays = 999  # the dataset's code for "not previously contacted"
             previous = st.number_input(
-                "Number of previous contacts", min_value=0, value=0, step=1,
+                "Number of previous contacts", min_value=0,
+                value=saved("previous", 0), step=1,
                 help="Contacts made before this campaign.",
             )
-            poutcome = dropdown("Previous campaign outcome", OUTCOMES, "nonexistent")
+            poutcome = dropdown(
+                "Previous campaign outcome", OUTCOMES, saved("poutcome", "nonexistent")
+            )
 
-    # ----- 3. Economic indicators -----
+    # ----- Economic indicators -----
     with st.container(border=True, key="card_economy"):
         section_heading(
-            ":material/trending_up: 3. Economic Indicators",
+            ":material/trending_up: Economic Indicators",
             "The economy at the time of the call. Starting values come from the "
             "sample request.",
         )
         left, right = st.columns(2, gap="large")
         with left:
             emp_var_rate = st.number_input(
-                "Employment variation rate", value=1.1, step=0.1, format="%.1f",
+                "Employment variation rate", value=saved("emp_var_rate", 1.1),
+                step=0.1, format="%.1f",
                 help="How employment levels are changing. "
                      "Training data range: -3.4 to 1.4",
             )
             cons_price_idx = st.number_input(
-                "Consumer price index", value=93.994, step=0.001, format="%.3f",
+                "Consumer price index", value=saved("cons_price_idx", 93.994),
+                step=0.001, format="%.3f",
                 help="A measure of the price of everyday goods. "
                      "Training data range: 92.201 to 94.767",
             )
             cons_conf_idx = st.number_input(
-                "Consumer confidence index", value=-36.4, step=0.1, format="%.1f",
+                "Consumer confidence index", value=saved("cons_conf_idx", -36.4),
+                step=0.1, format="%.1f",
                 help="How optimistic consumers feel about the economy. "
                      "Training data range: -50.8 to -26.9",
             )
         with right:
             euribor3m = st.number_input(
-                "Euribor 3-month rate", value=4.857, step=0.001, format="%.3f",
+                "Euribor 3-month rate", value=saved("euribor3m", 4.857),
+                step=0.001, format="%.3f",
                 help="The 3-month interest rate for lending between European banks. "
                      "Training data range: 0.634 to 5.045",
             )
             nr_employed = st.number_input(
-                "Number of employees", value=5191.0, step=0.1, format="%.1f",
+                "Number of employees", value=saved("nr_employed", 5191.0),
+                step=0.1, format="%.1f",
                 help="Employed people, in thousands. "
                      "Training data range: 4963.6 to 5228.1",
             )
@@ -446,6 +603,21 @@ with st.container(key="page"):
                 outcome = request_prediction(customer_data)
         st.session_state.outcome = {"data": customer_data, **outcome}
         st.session_state.submitting = False
+        # Remember what was typed, so "Edit details" brings it all back.
+        st.session_state.form_values = {
+            "age": int(age), "job": job, "marital": marital, "education": education,
+            "default": default, "housing": housing, "loan": loan,
+            "contact": contact, "month": month, "day_of_week": day_of_week,
+            "campaign": int(campaign), "contacted_before": contacted_before,
+            "pdays_days": int(pdays) if contacted_before == "Yes" else 6,
+            "previous": int(previous), "poutcome": poutcome,
+            "emp_var_rate": float(emp_var_rate), "cons_price_idx": float(cons_price_idx),
+            "cons_conf_idx": float(cons_conf_idx), "euribor3m": float(euribor3m),
+            "nr_employed": float(nr_employed),
+        }
+        # A good answer opens the dashboard; a problem stays on the form.
+        if "error" not in outcome:
+            st.session_state.view = "dashboard"
         api_is_online.clear()  # re-check the status badge
         st.rerun()
 
@@ -458,5 +630,39 @@ with st.container(key="page"):
         st.error(outcome["error"])
         if outcome.get("details"):
             st.code(outcome["details"])
+
+
+# ---------- Dashboard view ----------
+def render_dashboard(outcome):
+    st.html("""
+<div class="dash-bar">
+  <div class="dash-title">Prediction dashboard</div>
+  <div class="dash-sub">Result for the client details you submitted</div>
+</div>
+""")
+    show_result(outcome["prediction"], outcome["probability"])
+    show_tiles(outcome["prediction"], outcome["probability"])
+    show_client_summary(outcome["data"])
+
+    back, new = st.columns(2, gap="medium")
+    with back:
+        st.button(
+            "Edit client details", key="edit_details",
+            icon=":material/arrow_back:", width="stretch", on_click=edit_details,
+        )
+    with new:
+        st.button(
+            "Start a new prediction", key="new_prediction", type="primary",
+            icon=":material/add:", width="stretch", on_click=new_prediction,
+        )
+
+
+# ---------- Page ----------
+with st.container(key="page"):
+    show_header(api_is_online(API_URL))
+
+    current = st.session_state.outcome
+    if st.session_state.view == "dashboard" and current and "error" not in current:
+        render_dashboard(current)
     else:
-        show_result(outcome["prediction"], outcome["probability"])
+        render_form()
