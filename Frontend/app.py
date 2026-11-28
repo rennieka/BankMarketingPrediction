@@ -666,4 +666,4 @@ with st.container(key="page"):
     if st.session_state.view == "dashboard" and current and "error" not in current:
         render_dashboard(current)
     else:
-        render_form()git add Frontend/app.py
+        render_form()
