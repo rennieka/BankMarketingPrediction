@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 
 # Where the backend is running. Change this if it is on another computer.
-API_URL = os.getenv("API_URL", "https://bankmarketingprediction-1.onrender.com")
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8001")
 
 # ---------- Dropdown choices: {value the API expects: words the user sees} ----------
 YES_NO = {"no": "No", "yes": "Yes", "unknown": "Unknown"}
@@ -288,36 +288,74 @@ def find_problem(data, contacted_before):
     return None
 
 
-def request_prediction(data):
-    """Send the details to POST /predict.
+def request_prediction(data, model_type):
+    """Send customer details and selected model to the intelligence service."""
 
-    Returns either {"prediction", "probability"} or {"error", "details"}.
-    """
+    payload = {
+        "model_type": model_type,
+        "customer": data,
+    }
+
     try:
-        response = requests.post(f"{API_URL}/predict", json=data, timeout=15)
+        response = requests.post(
+            f"{API_URL}/predict",
+            json=payload,
+            timeout=30,
+        )
         response.raise_for_status()
         result = response.json()
+
         prediction = result["prediction"]
-        probability = float(result["probability"])
+        probability = float(result["yes_probability"])
+
+        if prediction not in (0, 1):
+            raise ValueError("Invalid prediction")
         if not 0 <= probability <= 1:
-            raise ValueError("probability out of range")
-        return {"prediction": prediction, "probability": probability}
+            raise ValueError("Probability out of range")
+
+        return {
+            "prediction": "yes" if prediction == 1 else "no",
+            "probability": probability,
+            "model": result["model"],
+            "threshold": result["threshold"],
+            "explanation": result["explanation"],
+        }
+
     except requests.exceptions.ConnectionError:
-        return {"error": "Cannot reach the prediction service. Is the backend running?"}
+        return {
+            "error": "Cannot reach the intelligence service. Is it running?"
+        }
     except requests.exceptions.Timeout:
-        return {"error": "The prediction service took too long to answer. Please try again."}
+        return {
+            "error": "The service took too long to answer. Please try again."
+        }
     except requests.exceptions.HTTPError:
         if response.status_code == 422:
             return {
-                "error": "The service rejected one of the entries. Details are below.",
+                "error": "The service rejected one of the entries.",
                 "details": response.text,
             }
         return {
-            "error": "The service could not make a prediction "
-                     f"(error {response.status_code})."
+            "error": f"The service could not make a prediction (error {response.status_code})."
         }
     except (requests.exceptions.RequestException, ValueError, KeyError, TypeError):
-        return {"error": "The service sent back an answer this page could not read."}
+        return {
+            "error": "The service sent back an answer this page could not read."
+        }
+
+def request_model_insights(model_type):
+    """Retrieve global insights for the selected model."""
+
+    try:
+        response = requests.get(
+            f"{API_URL}/insights/{model_type}",
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    except requests.exceptions.RequestException:
+        return None
 
 
 # ---------- Results dashboard pieces ----------
@@ -364,7 +402,6 @@ def show_tiles(prediction, probability):
   </div>
 </div>
 """)
-
 
 def key_value_rows(rows):
     """Turn [(label, value), ...] into a tidy list."""
@@ -453,6 +490,51 @@ def new_prediction():
 
 # ---------- Form view ----------
 def render_form():
+
+# ----- Model selection -----
+    model_type = st.selectbox(
+        "Choose prediction model",
+        options=["tuned", "baseline"],
+        format_func=lambda value: {
+            "tuned": "Tuned Gradient Boosting",
+            "baseline": "Logistic Regression",
+        }[value],
+        help="Choose which trained machine learning model will analyse the client.",
+    )
+# ----- Global model insights -----
+    insights = request_model_insights(model_type)
+
+    if insights:
+        with st.expander("Explore model insights"):
+            st.caption(
+                "These features show which factors influence the model overall. "
+                "They do not guarantee an individual client's outcome."
+            )
+
+            if model_type == "baseline":
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.markdown("**Features pushing predictions towards Yes**")
+                    for item in insights.get("positive_features", []):
+                        st.write(
+                            f"{item['feature']}: {item['value']:.4f}"
+                        )
+
+                with col2:
+                    st.markdown("**Features pushing predictions towards No**")
+                    for item in insights.get("negative_features", []):
+                        st.write(
+                           f"{item['feature']}: {item['value']:.4f}"
+                        )
+
+            else:
+                st.markdown("**Most important features**")
+                for item in insights.get("important_features", []):
+                    st.write(
+                        f"{item['feature']}: {item['value']:.4f}"
+        )
+
     # ----- Client profile -----
     with st.container(border=True, key="card_client"):
         section_heading(
@@ -601,8 +683,12 @@ def render_form():
             outcome = {"error": problem}
         else:
             with st.spinner("Analysing the client profile..."):
-                outcome = request_prediction(customer_data)
-        st.session_state.outcome = {"data": customer_data, **outcome}
+                outcome = request_prediction(customer_data, model_type)
+        st.session_state.outcome = {
+    "data": customer_data,
+    "model_type": model_type,
+    **outcome,
+}
         st.session_state.submitting = False
         # Remember what was typed, so "Edit details" brings it all back.
         st.session_state.form_values = {
@@ -625,7 +711,10 @@ def render_form():
     outcome = st.session_state.outcome
     if outcome is None:
         st.caption("Complete the three sections, then select Predict Client Outcome.")
-    elif outcome["data"] != customer_data:
+    elif (
+    outcome["data"] != customer_data
+    or outcome.get("model_type") != model_type
+):
         st.info("The details have changed. Select Predict Client Outcome to update.")
     elif "error" in outcome:
         st.error(outcome["error"])
@@ -644,6 +733,36 @@ def render_dashboard(outcome):
     show_result(outcome["prediction"], outcome["probability"])
     show_tiles(outcome["prediction"], outcome["probability"])
     show_client_summary(outcome["data"])
+
+        # ----- Model information -----
+    st.subheader("Prediction model")
+    st.write(f"Model used: **{outcome['model']}**")
+    st.caption(
+        f"Decision threshold: {outcome['threshold']:.3f}"
+    )
+
+    # ----- Individual prediction explanation -----
+    st.subheader("Why did the model make this prediction?")
+
+    explanation = outcome["explanation"]
+    contributions = explanation["prediction_contributions"]
+
+    st.caption(
+        "Positive contributions push the prediction towards Yes, "
+        "while negative contributions push it towards No."
+    )
+
+    top_contributions = sorted(
+    contributions,
+    key=lambda item: abs(item["value"]),
+    reverse=True,
+    )[:10]
+
+    for item in top_contributions:
+        st.write(
+            f"**{item['feature']}**: "
+            f"{item['value']:+.4f}"
+        )
 
     back, new = st.columns(2, gap="medium")
     with back:
