@@ -16,9 +16,6 @@ import streamlit as st
 # Where the backend is running. Change this if it is on another computer.
 API_URL = os.getenv("API_URL", "https://bankmarketingprediction-1.onrender.com")
 
-st.write("TEST: Streamlit is running")
-st.write("API URL:", API_URL)
-
 # ---------- Dropdown choices: {value the API expects: words the user sees} ----------
 YES_NO = {"no": "No", "yes": "Yes", "unknown": "Unknown"}
 JOBS = {
@@ -669,4 +666,4 @@ with st.container(key="page"):
     if st.session_state.view == "dashboard" and current and "error" not in current:
         render_dashboard(current)
     else:
-        render_form()
+        render_form()git add Frontend/app.py
